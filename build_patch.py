@@ -362,12 +362,14 @@ let haScreenOff = null;
 let haAutoScreenOffArmed = null;
 let haVideo = null;
 let haResume = null;
+let haClientVersion = null;
 
 // Minimal read-only health check: usable from any phone on the LAN.
 app.get('/ttcc/status', (req, res) => {
     res.json({
         ok: true,
         version: '1.15.4',
+        clientVersion: haClientVersion,
         connected: haLastPoll > 0 && (Date.now() - haLastPoll) < 7000,
         hidden: haHidden,
         focused: haFocused,
@@ -421,6 +423,7 @@ app.post('/ttcc/screen', (req, res) => {
 // YouTube is a remote https page. It polls this local bridge while TTCC runs.
 app.get('/ttcc/next', (req, res) => {
     haLastPoll = Date.now();
+    haClientVersion = /^\d+\.\d+\.\d+$/.test(req.query.build || '') ? req.query.build : null;
     haHidden = req.query.hidden === '1' ? true : req.query.hidden === '0' ? false : null;
     haFocused = req.query.focus === '1' ? true : req.query.focus === '0' ? false : null;
     haVisibilityState = typeof req.query.visibility === 'string'
@@ -537,7 +540,7 @@ function pollHaSearch() {
         ? (document.hasFocus() ? '1' : '0') : 'unknown';
     const visibility = encodeURIComponent(document.visibilityState || 'unknown');
     const video = document.querySelector('video');
-    const flags = '&hidden=' + (document.hidden ? '1' : '0') +
+    const flags = '&build=1.15.8&hidden=' + (document.hidden ? '1' : '0') +
                   '&focus=' + focus + '&visibility=' + visibility +
                   '&black=' + (document.documentElement.getAttribute('data-ttcc-screen-off') === '1' ? '1' : '0') +
                   '&armed=' + (autoScreenOffArmed ? '1' : '0') +
@@ -574,6 +577,7 @@ function pollHaSearch() {
                 // Press Enter shortly afterwards so a voice command starts playback.
                 setTimeout(function () {
                     try {
+                        if (typeof window.ttccExpectPlayback === 'function') window.ttccExpectPlayback();
                         const down = document.createEvent('Event');
                         down.initEvent('keydown', true, true);
                         down.keyCode = 13;
@@ -632,7 +636,7 @@ playback_control.write_text(
 resume_playback = r"""// Tizen can leave the player alive but stop its media pipeline after an app switch.
 // Recover on lifecycle events, and use a watchdog when Samsung omits those events.
 import resolveCommand from '../resolveCommand.js';
-import { isUserStopOrPauseControl } from './resumePlaybackControl.mjs';
+import { isUserStopOrPauseControl, playbackStartIntent } from './resumePlaybackControl.mjs';
 
 const RECOVERY_KEY = '__ttcc_resume_once';
 let playbackBeforeHide = null;
@@ -650,6 +654,8 @@ let lastObservedVideoId = null;
 let lastObservedTime = null;
 let lastConfirmedTime = null;
 let lastFocusState = typeof document.hasFocus === 'function' ? document.hasFocus() : null;
+let expectedStart = null;
+let lastUserPlaybackAction = 0;
 const resumeState = window.ttccResumeState = { stage: 'loaded', events: 0, videoId: null };
 
 function video() {
@@ -672,9 +678,81 @@ function videoId() {
 }
 
 function markPlaybackControl(event) {
-    if (isUserStopOrPauseControl(event, video(), document.activeElement)) {
-        lastIntentionalPauseAt = Date.now();
+    if (event.isTrusted === false) return;
+    const current = video();
+    const code = event.keyCode || event.which || 0;
+    const explicitPause = event.type === 'keydown' &&
+        (code === 19 || code === 413 || event.key === 'MediaPause' || event.key === 'MediaStop');
+    const leaving = event.type === 'keydown' && (code === 10009 || event.key === 'Escape');
+    if (leaving || explicitPause || isUserStopOrPauseControl(event, current, document.activeElement)) {
+        lastUserPlaybackAction = Date.now();
+        expectedStart = null;
+        clearRecovery();
+        if (!leaving) {
+            lastIntentionalPauseAt = lastUserPlaybackAction;
+            intentionalPauseId = videoId();
+            backgroundPause = null;
+        }
+        return;
     }
+    const intent = playbackStartIntent(event, current, document.activeElement);
+    if (intent) {
+        lastUserPlaybackAction = Date.now();
+        expectPlayback(intent === 'play');
+    }
+}
+
+function expectPlayback(retryCurrent) {
+    const id = videoId();
+    expectedStart = { previousId: id, retryCurrent: retryCurrent, at: Date.now(), video: null, id: null };
+    if (retryCurrent) {
+        intentionalPauseId = null;
+        lastIntentionalPauseAt = 0;
+        recoveryAttempted = false;
+    }
+}
+
+window.ttccExpectPlayback = function () {
+    expectPlayback(true);
+};
+
+function checkExpectedStart(now, current, id) {
+    if (!expectedStart) return false;
+    const candidate = expectedStart;
+    if (now - candidate.at > 24000 || intentionalPauseId === id) {
+        expectedStart = null;
+        return false;
+    }
+    if (!candidate.retryCurrent && id === candidate.previousId) return false;
+    if (candidate.video !== current || candidate.id !== id) {
+        candidate.video = current;
+        candidate.id = id;
+        candidate.since = now;
+        candidate.playTried = null;
+        return false;
+    }
+    if (timeAdvanced(current)) {
+        expectedStart = null;
+        return false;
+    }
+    if (now - candidate.since < 3000 || recoveryTimer) return false;
+    if (!candidate.playTried) {
+        candidate.playTried = now;
+        resumeState.stage = 'startup-play-retry';
+        resumeState.videoId = id;
+        try {
+            const result = current.play();
+            if (result && result.catch) result.catch(function () {});
+        } catch (_) {}
+    } else if (now - candidate.playTried >= 6000) {
+        expectedStart = null;
+        reloadStalledPlayer({ id: id, time: current.currentTime });
+    }
+    return true;
+}
+
+function timeAdvanced(current) {
+    return Number.isFinite(current.currentTime) && current.currentTime > 0.6;
 }
 
 ['keydown', 'click', 'pointerdown', 'touchstart'].forEach(function (type) {
@@ -715,6 +793,7 @@ function notePlaybackProgress(event) {
     lastObservedTime = time;
     lastProgressAt = now;
     recentPlayback = { element: current, id: id, time: time, at: now };
+    if (expectedStart && expectedStart.video === current && timeAdvanced(current)) expectedStart = null;
 }
 
 function notePlaybackStart(event) {
@@ -766,8 +845,6 @@ document.addEventListener('timeupdate', notePlaybackProgress, true);
 document.addEventListener('play', notePlaybackStart, true);
 document.addEventListener('playing', notePlaybackStart, true);
 document.addEventListener('pause', notePlaybackPause, true);
-document.addEventListener('play', notePlaybackStart, true);
-document.addEventListener('playing', notePlaybackStart, true);
 
 function clearRecovery() {
     if (recoveryTimer) clearTimeout(recoveryTimer);
@@ -799,18 +876,21 @@ function restoreAfterReload() {
     recoveryAttempted = true;
     resumeState.stage = 'restore-wait';
     resumeState.videoId = snapshot.id;
+    const userActionBeforeRestore = lastUserPlaybackAction;
 
     let tries = 0;
     const wait = setInterval(function () {
         if (++tries > 80) return clearInterval(wait);
-        if (!youtubeReady() || !video()) return;
+        if (lastUserPlaybackAction !== userActionBeforeRestore) return clearInterval(wait);
+        if (!youtubeReady()) return;
         clearInterval(wait);
         setTimeout(function () {
             const current = video();
             const initialTime = current ? current.currentTime : 0;
             setTimeout(function () {
-                if (document.hidden || !youtubeReady()) return;
-                if (videoId() === snapshot.id && video() === current &&
+                if (document.hidden || !youtubeReady() ||
+                    lastUserPlaybackAction !== userActionBeforeRestore) return;
+                if (current && videoId() === snapshot.id && video() === current &&
                     current.currentTime > initialTime + 0.5) {
                     resumeState.stage = 'restored-playing';
                     recoveryAttempted = false;
@@ -908,7 +988,7 @@ function handleVisibilityChange() {
         if (current && id && current.paused && !current.ended &&
             recentPlayback && recentPlayback.id === id &&
             now - recentPlayback.at < 120000 && intentionalPauseId !== id &&
-            now - lastPlaybackControlAt > 2500) {
+            now - lastIntentionalPauseAt > 2500) {
             backgroundPause = {
                 element: current, id: id,
                 time: Number.isFinite(current.currentTime) ? current.currentTime : recentPlayback.time,
@@ -1009,6 +1089,8 @@ setInterval(function () {
         lastProgressAt = current.paused ? 0 : now;
     }
 
+    if (checkExpectedStart(now, current, id)) return;
+
     // Resume a system-paused video once this page is active again, even when
     // Tizen never fired visibilitychange. A detected user pause stays paused.
     if (backgroundPause && backgroundPause.id === id && intentionalPauseId !== id &&
@@ -1097,7 +1179,7 @@ replace_once(
 replace_once(
     "service/service.js",
     "version: '1.15.4',",
-    "version: '1.15.6',",
+    "version: '1.15.8',",
     "TTCC service version"
 )
 
@@ -1105,5 +1187,5 @@ startup_test = "import assert from 'node:assert/strict';\nimport { readFileSync 
 startup_test_path = ROOT / "mods/tests/startup.test.js"
 startup_test_path.parent.mkdir(parents=True, exist_ok=True)
 startup_test_path.write_text(startup_test, encoding="utf-8")
-print("TTCC 1.15.6 Play/Pause recovery patch applied successfully")
+print("TTCC 1.15.8 playback recovery patch applied successfully")
 
