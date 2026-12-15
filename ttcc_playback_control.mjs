@@ -57,3 +57,32 @@ export function isUserStopOrPauseControl(event, currentVideo, activeElement) {
     if (target.tagName && target.tagName.toLowerCase() === 'video') return currentlyPlaying;
     return pauseIntentFromLabel(labelOf(target), currentlyPlaying);
 }
+
+export function playbackStartIntent(event, currentVideo, activeElement) {
+    if (!event || event.isTrusted === false) return null;
+    if (event.type === 'keydown') {
+        const code = event.keyCode || event.which || 0;
+        const key = event.key || '';
+        if (key === 'MediaPause' || code === 19 || key === 'MediaStop' || code === 413) {
+            return null;
+        }
+        if (key === 'MediaPlay' || code === 415) return 'play';
+        if (key === 'MediaPlayPause' || code === 10252 || code === 32 || key === ' ') {
+            return currentVideo && currentVideo.paused && !currentVideo.ended ? 'play' : null;
+        }
+        if (key !== 'Enter' && code !== 13) return null;
+        const label = labelOf(activeElement || event.target);
+        if (PAUSE_LABEL.test(label) && !PLAY_LABEL.test(label)) return null;
+        return PLAY_LABEL.test(label) ? 'play' : 'selection';
+    }
+
+    if (event.type !== 'click') return null;
+    const target = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('video,button,[role="button"],a,[role="link"]')
+        : event.target;
+    if (!target) return null;
+    const label = labelOf(target);
+    if (PAUSE_LABEL.test(label) && !PLAY_LABEL.test(label)) return null;
+    if (PLAY_LABEL.test(label) || target.tagName === 'VIDEO') return 'play';
+    return 'selection';
+}

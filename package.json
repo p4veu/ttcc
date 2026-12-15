@@ -1,13 +1,13 @@
 {
   "name": "ttcc",
-  "appName": "TizenTube AutoRecover .29",
-  "version": "1.15.7",
+  "appName": "TizenTube AutoRecover .30",
+  "version": "1.15.8",
   "description": "TizenTube with playback recovery after TV standby and app switching.",
   "packageType": "mods",
   "websiteURL": "https://youtube.com/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8096%2Fdial%2Fapps%2FYouTube",
-  "main": "dist/userScript.v29-legacy-chromium.js",
+  "main": "dist/userScript.v30-stalled-start.js",
   "author": "Reis Can; TTCC patch",
-  "serviceFile": "dist/service.v29-legacy-chromium.js",
+  "serviceFile": "dist/service.v30-stalled-start.js",
   "keys": [
     "MediaPlayPause",
     "MediaPlay",
