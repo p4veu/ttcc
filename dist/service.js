@@ -50402,12 +50402,14 @@ var haAutoScreenOffArmed = null;
 var haChapterCount = 0;
 var haVideo = null;
 var haResume = null;
+var haClientVersion = null;
 
 // Minimal read-only health check: usable from any phone on the LAN.
 app.get('/ttcc/status', function (req, res) {
   res.json({
     ok: true,
-    version: '1.15.6',
+    version: '1.15.8',
+    clientVersion: haClientVersion,
     connected: haLastPoll > 0 && Date.now() - haLastPoll < 7000,
     hidden: haHidden,
     focused: haFocused,
@@ -50499,6 +50501,7 @@ app.post('/ttcc/screen', function (req, res) {
 // YouTube is a remote https page. It polls this local bridge while TTCC runs.
 app.get('/ttcc/next', function (req, res) {
   haLastPoll = Date.now();
+  haClientVersion = /^\d+\.\d+\.\d+$/.test(req.query.build || '') ? req.query.build : null;
   haHidden = req.query.hidden === '1' ? true : req.query.hidden === '0' ? false : null;
   haFocused = req.query.focus === '1' ? true : req.query.focus === '0' ? false : null;
   haVisibilityState = typeof req.query.visibility === 'string' ? req.query.visibility.slice(0, 32) : null;
